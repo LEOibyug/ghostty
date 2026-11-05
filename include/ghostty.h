@@ -1691,6 +1691,35 @@ GHOSTTY_API void ghostty_surface_set_pty_tee_cb(ghostty_surface_t,
                                                 ghostty_pty_tee_cb,
                                                 void* userdata);
 
+// Retained Kitty image identity; generations distinguish replacement/reused IDs.
+typedef struct {
+  uint32_t image_id;
+  uint64_t image_generation;
+} ghostty_surface_image_hit_s;
+
+// Full-resolution, tightly packed RGB/RGBA pixels owned by the caller.
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  uint32_t bytes_per_pixel;
+  uint8_t* data;
+  uintptr_t len;
+} ghostty_surface_image_s;
+
+// Logical, top-left coordinates, identical to ghostty_surface_mouse_pos.
+// Does not allocate pixels or modify terminal/mouse state. False leaves out unchanged.
+// A submitted hit may already be evicted/replaced; read_image detects that race.
+GHOSTTY_API bool ghostty_surface_image_at_point(ghostty_surface_t,
+                                               double x,
+                                               double y,
+                                               ghostty_surface_image_hit_s* out);
+// Copies only the exact retained generation. False leaves out unchanged.
+GHOSTTY_API bool ghostty_surface_read_image(ghostty_surface_t,
+                                           ghostty_surface_image_hit_s,
+                                           ghostty_surface_image_s* out);
+// Independent of the source surface lifetime; clears the supplied snapshot.
+GHOSTTY_API void ghostty_surface_free_image(ghostty_surface_image_s*);
+
 GHOSTTY_API bool ghostty_surface_mouse_captured(ghostty_surface_t);
 // cmux fork: true when the terminal's active screen is the alternate screen.
 // Takes the renderer state mutex, same as ghostty_surface_mouse_captured.

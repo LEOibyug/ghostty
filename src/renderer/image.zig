@@ -44,6 +44,62 @@ pub const State = struct {
     /// Set by the renderer alongside the scroll-offset uniform.
     top_overscan_rows: i32,
 
+    /// CPU geometry of images actually encoded in the last submitted frame.
+    /// Protected by the renderer draw mutex, like the placement list.
+    submitted_hits: std.ArrayListUnmanaged(HitPlacement) = .empty,
+    encoding_hits: std.ArrayListUnmanaged(HitPlacement) = .empty,
+    tracking_hits: bool = false,
+    submitted_view: HitView = .{},
+
+    pub const Hit = extern struct {
+        image_id: u32,
+        image_generation: u64,
+    };
+
+    const HitPlacement = struct {
+        placement: Placement,
+        generation: u64,
+    };
+
+    pub const HitView = struct {
+        cell: [2]f32 = .{ 0, 0 },
+        padding: [2]f32 = .{ 0, 0 },
+        screen: [2]f32 = .{ 0, 0 },
+        scroll_offset: f32 = 0,
+        top_overscan_rows: i32 = 0,
+    };
+
+    pub fn beginHitFrame(self: *State, alloc: Allocator) void {
+        self.encoding_hits.clearRetainingCapacity();
+        self.tracking_hits = true;
+        self.encoding_hits.ensureTotalCapacity(alloc, self.kitty_placements.items.len) catch {
+            self.tracking_hits = false;
+        };
+    }
+
+    pub fn commitHitFrame(self: *State, view: HitView) void {
+        std.mem.swap(std.ArrayListUnmanaged(HitPlacement), &self.submitted_hits, &self.encoding_hits);
+        self.submitted_view = view;
+    }
+
+    /// Uses the shader's pixel transform, not the rounded grid rectangle.
+    /// No allocation or terminal mutation is performed on the pointer path.
+    pub fn imageAtPoint(self: *const State, x: f64, y: f64) ?Hit {
+        const view = self.submitted_view;
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or
+            x < 0 or y < 0 or x >= view.screen[0] or y >= view.screen[1]) return null;
+        var i = self.submitted_hits.items.len;
+        while (i > 0) {
+            i -= 1;
+            const hit = self.submitted_hits.items[i];
+            if (hit.placement.containsPoint(view, x, y)) return .{
+                .image_id = hit.placement.image_id.kitty,
+                .image_generation = hit.generation,
+            };
+        }
+        return null;
+    }
+
     pub const empty: State = .{
         .images = .empty,
         .kitty_placements = .empty,
@@ -62,6 +118,8 @@ pub const State = struct {
         }
         self.kitty_placements.deinit(alloc);
         self.overlay_placements.deinit(alloc);
+        self.submitted_hits.deinit(alloc);
+        self.encoding_hits.deinit(alloc);
     }
 
     /// Upload any images to the GPU that need to be uploaded,
@@ -184,6 +242,12 @@ pub const State = struct {
                     .vertex_count = 4,
                 },
             });
+            if (self.tracking_hits and p.image_id == .kitty) {
+                self.encoding_hits.appendAssumeCapacity(.{
+                    .placement = p,
+                    .generation = image.generation,
+                });
+            }
         }
     }
 
@@ -654,6 +718,16 @@ pub const Placement = struct {
     source_y: u32,
     source_width: u32,
     source_height: u32,
+
+    fn containsPoint(self: Placement, view: State.HitView, x: f64, y: f64) bool {
+        const left = view.cell[0] * @as(f32, @floatFromInt(self.x)) +
+            @as(f32, @floatFromInt(self.cell_offset_x)) + view.padding[0];
+        const top = view.cell[1] * @as(f32, @floatFromInt(self.y + view.top_overscan_rows)) +
+            @as(f32, @floatFromInt(self.cell_offset_y)) - view.scroll_offset + view.padding[1];
+        return x >= left and y >= top and
+            x < left + @as(f32, @floatFromInt(self.width)) and
+            y < top + @as(f32, @floatFromInt(self.height));
+    }
 };
 
 /// Image identifier used to store and lookup images.
@@ -971,3 +1045,121 @@ pub const Image = union(enum) {
         };
     }
 };
+
+test "kitty hit geometry uses cropped pixels, offsets and fractional scroll" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+    defer t.deinit(alloc);
+    t.width_px = 100;
+    t.height_px = 80;
+    const storage = &t.screens.active.kitty_images;
+    try storage.addImage(io, alloc, t.screens.active, .{
+        .id = 1,
+        .width = 4,
+        .height = 2,
+        .data = try alloc.dupe(u8, &([_]u8{255} ** 24)),
+    });
+    try storage.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = try t.screens.active.pages.trackPin(
+            t.screens.active.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?,
+        ) },
+        .source_x = 1,
+        .source_y = 1,
+        .source_width = 2,
+        .source_height = 1,
+        .x_offset = 3,
+        .y_offset = 5,
+    });
+    var state: State = .empty;
+    defer state.deinit(alloc);
+    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 });
+    try testing.expectEqual(1, state.kitty_placements.items.len);
+    const p = state.kitty_placements.items[0];
+    const view: State.HitView = .{
+        .cell = .{ 10, 20 },
+        .padding = .{ 6, 4 },
+        .screen = .{ 112, 88 },
+        .scroll_offset = 47.5,
+        .top_overscan_rows = 2,
+    };
+    try testing.expect(!p.containsPoint(view, 28.99, 21.5));
+    try testing.expect(!p.containsPoint(view, 29, 21.49));
+    try testing.expect(p.containsPoint(view, 29, 21.5));
+    try testing.expect(p.containsPoint(view, 30.99, 22.49));
+    try testing.expect(!p.containsPoint(view, 31, 21.5));
+    try testing.expect(!p.containsPoint(view, 29, 22.5));
+}
+
+test "kitty hit geometry excludes unicode virtual letterboxing" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 4 });
+    defer t.deinit(alloc);
+    t.width_px = 100;
+    t.height_px = 80;
+    t.modes.set(.grapheme_cluster, true);
+    const storage = &t.screens.active.kitty_images;
+    try storage.addImage(io, alloc, t.screens.active, .{
+        .id = 42,
+        .width = 4,
+        .height = 2,
+        .data = try alloc.dupe(u8, &([_]u8{255} ** 24)),
+    });
+    try storage.addPlacement(io, alloc, t.screens.active, 42, 0, .{
+        .location = .{ .virtual = {} },
+        .columns = 2,
+        .rows = 2,
+    });
+    try t.setAttribute(.{ .@"256_fg" = 42 });
+    try t.printString("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}");
+    var state: State = .empty;
+    defer state.deinit(alloc);
+    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 });
+    try testing.expectEqual(1, state.kitty_placements.items.len);
+    const p = state.kitty_placements.items[0];
+    const view: State.HitView = .{ .cell = .{ 10, 20 } };
+    try testing.expect(!p.containsPoint(view, 0, 14.99));
+    try testing.expect(p.containsPoint(view, 0, 15));
+    try testing.expect(p.containsPoint(view, 19.99, 19.99));
+    try testing.expect(!p.containsPoint(view, 20, 15));
+    try testing.expect(!p.containsPoint(view, 0, 20));
+}
+
+test "submitted kitty hits preserve draw order and clip partial viewport" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var state: State = .empty;
+    defer state.deinit(alloc);
+    const p: Placement = .{
+        .image_id = .{ .kitty = 1 },
+        .x = 0,
+        .y = -1,
+        .z = 0,
+        .width = 20,
+        .height = 40,
+        .cell_offset_x = 0,
+        .cell_offset_y = 0,
+        .source_x = 0,
+        .source_y = 0,
+        .source_width = 20,
+        .source_height = 40,
+    };
+    try state.submitted_hits.append(alloc, .{ .placement = p, .generation = 7 });
+    var above = p;
+    above.image_id = .{ .kitty = 2 };
+    try state.submitted_hits.append(alloc, .{ .placement = above, .generation = 8 });
+    state.submitted_view = .{ .cell = .{ 10, 20 }, .screen = .{ 100, 80 } };
+    try testing.expectEqual(State.Hit{ .image_id = 2, .image_generation = 8 }, state.imageAtPoint(0, 0).?);
+    try testing.expect(state.imageAtPoint(0, -0.01) == null);
+    try testing.expect(state.imageAtPoint(0, 20) == null);
+    try testing.expect(state.imageAtPoint(std.math.nan(f64), 0) == null);
+    // Preparing or discarding a new frame must not change the submitted hit.
+    state.beginHitFrame(alloc);
+    state.kitty_placements.clearRetainingCapacity();
+    try testing.expectEqual(State.Hit{ .image_id = 2, .image_generation = 8 }, state.imageAtPoint(0, 0).?);
+    state.commitHitFrame(state.submitted_view);
+    try testing.expect(state.imageAtPoint(0, 0) == null);
+}

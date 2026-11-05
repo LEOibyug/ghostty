@@ -2193,6 +2193,16 @@ pub const CAPI = struct {
         cell_height_px: u32,
     };
 
+    const SurfaceImageHit = @import("../renderer/image.zig").State.Hit;
+
+    const SurfaceImage = extern struct {
+        width: u32 = 0,
+        height: u32 = 0,
+        bytes_per_pixel: u32 = 0,
+        data: ?[*]u8 = null,
+        len: usize = 0,
+    };
+
     const SurfaceGridMetrics = extern struct {
         columns: u16,
         rows: u16,
@@ -5088,6 +5098,49 @@ pub const CAPI = struct {
                 @truncate(@as(c_uint, @bitCast(mods))),
             )),
         );
+    }
+
+    export fn ghostty_surface_image_at_point(
+        surface: *Surface,
+        x: f64,
+        y: f64,
+        out: *SurfaceImageHit,
+    ) bool {
+        const core = &surface.core_surface;
+        const hit = core.renderer.imageAtPoint(
+            x * surface.content_scale.x,
+            y * surface.content_scale.y,
+        ) orelse return false;
+        out.* = hit;
+        return true;
+    }
+
+    export fn ghostty_surface_read_image(
+        surface: *Surface,
+        hit: SurfaceImageHit,
+        out: *SurfaceImage,
+    ) bool {
+        const core = &surface.core_surface;
+        core.renderer_state.lockDemand(global.io());
+        defer core.renderer_state.unlockDemand(global.io());
+        const image = (core.renderer_state.terminal.screens.active.kitty_images.copyImage(
+            global.alloc(),
+            hit.image_id,
+            hit.image_generation,
+        ) catch return false) orelse return false;
+        out.* = .{
+            .width = image.width,
+            .height = image.height,
+            .bytes_per_pixel = if (image.format == .rgb) 3 else 4,
+            .data = @constCast(image.data.ptr),
+            .len = image.data.len,
+        };
+        return true;
+    }
+
+    export fn ghostty_surface_free_image(image: *SurfaceImage) void {
+        if (image.data) |data| global.alloc().free(data[0..image.len]);
+        image.* = .{};
     }
 
     /// Update the mouse position within the view.

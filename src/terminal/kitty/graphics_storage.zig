@@ -429,6 +429,45 @@ pub const ImageStorage = struct {
         gop.value_ptr.generation = self.generation;
     }
 
+    /// Copies a retained generation into independently owned RGB/RGBA pixels.
+    /// The owner must hold the terminal mutex throughout this operation.
+    pub fn copyImage(
+        self: *const ImageStorage,
+        alloc: Allocator,
+        id: u32,
+        generation: u64,
+    ) Allocator.Error!?Image {
+        const image = self.imageById(id) orelse return null;
+        if (generation == 0 or image.generation != generation or
+            image.width == 0 or image.height == 0) return null;
+        const source_bpp: usize = switch (image.format) {
+            .gray => 1,
+            .gray_alpha => 2,
+            .rgb => 3,
+            .rgba => 4,
+            .png => return null,
+        };
+        const pixels = std.math.mul(usize, image.width, image.height) catch return null;
+        const source_len = std.math.mul(usize, pixels, source_bpp) catch return null;
+        if (image.data.len != source_len) return null;
+        const bpp: usize = if (source_bpp == 1) 3 else if (source_bpp == 2) 4 else source_bpp;
+        const len = std.math.mul(usize, pixels, bpp) catch return null;
+        const data = try alloc.alloc(u8, len);
+        if (source_bpp >= 3) {
+            @memcpy(data, image.data);
+        } else {
+            for (0..pixels) |i| {
+                const gray = image.data[i * source_bpp];
+                @memset(data[i * bpp ..][0..3], gray);
+                if (bpp == 4) data[i * bpp + 3] = image.data[i * source_bpp + 1];
+            }
+        }
+        var result = image;
+        result.format = if (bpp == 3) .rgb else .rgba;
+        result.data = data;
+        return result;
+    }
+
     /// Add a placement for a given image. The caller must verify in advance
     /// the image exists to prevent memory corruption.
     pub fn addPlacement(
@@ -1206,6 +1245,44 @@ fn trackPin(
     return try t.screens.active.pages.trackPin(t.screens.active.pages.pin(.{
         .active = pt,
     }).?);
+}
+
+test "storage: image snapshot owns exact generation after replacement and eviction" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 2, .rows = 2 });
+    defer t.deinit(alloc);
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 7,
+        .width = 2,
+        .height = 1,
+        .format = .gray_alpha,
+        .data = try alloc.dupe(u8, &.{ 10, 20, 30, 40 }),
+    });
+    const generation = s.imageById(7).?.generation;
+    var failing = testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, s.copyImage(failing.allocator(), 7, generation));
+    var snapshot = (try s.copyImage(alloc, 7, generation)).?;
+    defer snapshot.deinit(alloc);
+    try testing.expectEqual(.rgba, snapshot.format);
+    try testing.expectEqual(2, snapshot.width);
+    try testing.expectEqual(1, snapshot.height);
+    try testing.expectEqualSlices(u8, &.{ 10, 10, 10, 20, 30, 30, 30, 40 }, snapshot.data);
+
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 7,
+        .width = 1,
+        .height = 1,
+        .data = try alloc.dupe(u8, &.{ 50, 60, 70 }),
+    });
+    try testing.expect((try s.copyImage(alloc, 7, generation)) == null);
+    const replacement_generation = s.imageById(7).?.generation;
+    try s.setLimit(io, alloc, t.screens.active, 0);
+    try testing.expect((try s.copyImage(alloc, 7, replacement_generation)) == null);
+    try testing.expectEqualSlices(u8, &.{ 10, 10, 10, 20, 30, 30, 30, 40 }, snapshot.data);
 }
 
 test "storage: add placement with zero placement id" {

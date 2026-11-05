@@ -1979,6 +1979,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 presentation,
             );
 
+            self.images.beginHitFrame(self.alloc);
+
             {
                 var pass = frame_ctx.renderPass(&.{.{
                     .target = if (frame.custom_shader_state) |state|
@@ -2124,6 +2126,20 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // operation succeeded. Errors above discard the unsubmitted frame
             // through the swap-chain errdefer and acknowledge no token.
             const completed_presentation = frame_ctx.complete(sync);
+            self.images.commitHitFrame(.{
+                .cell = self.uniforms.cell_size,
+                .padding = .{
+                    @floatFromInt(self.size.padding.left),
+                    @floatFromInt(self.size.padding.top),
+                },
+                .screen = .{
+                    @floatFromInt(self.size.screen.width),
+                    @floatFromInt(self.size.screen.height -|
+                        (@as(u32, self.size.top_inset) + self.size.bottom_inset)),
+                },
+                .scroll_offset = self.uniforms.scroll_offset,
+                .top_overscan_rows = self.images.top_overscan_rows,
+            });
             damage.commit();
             return completed_presentation;
         }
@@ -2412,6 +2428,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 terminal.size.CellCountInt,
                 rows + 1,
             ) orelse std.math.maxInt(terminal.size.CellCountInt);
+        }
+
+        /// Coordinates are app-facing physical pixels, excluding render insets.
+        pub fn imageAtPoint(self: *Self, x: f64, y: f64) ?imagepkg.State.Hit {
+            self.draw_mutex.lockUncancelable(global.io());
+            defer self.draw_mutex.unlock(global.io());
+            return self.images.imageAtPoint(x, y);
         }
 
         pub fn setScreenSize(
