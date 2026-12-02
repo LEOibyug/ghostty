@@ -5114,10 +5114,11 @@ pub const CAPI = struct {
         const alloc = global.alloc();
         const state = &surface.core_surface.renderer_state;
         const pixels: usize = width * height;
-        const data = alloc.alloc(u8, pixels * 2) catch return false;
+        // GPU upload accepts RGBA directly. Wuffs' gray+alpha conversion is
+        // not supported for all alpha values in the production build.
+        const data = alloc.alloc(u8, pixels * 4) catch return false;
         for (alpha[0..pixels], 0..) |a, i| {
-            data[2 * i] = 255;
-            data[2 * i + 1] = a;
+            data[4 * i ..][0..4].* = .{ 255, 255, 255, a };
         }
         state.lockDemand(global.io());
         defer state.unlockDemand(global.io());
@@ -5133,7 +5134,7 @@ pub const CAPI = struct {
             return false;
         };
         store.addImage(global.io(), alloc, t.screens.active, .{
-            .id = id, .width = width, .height = height, .format = .gray_alpha, .data = data,
+            .id = id, .width = width, .height = height, .format = .rgba, .data = data,
         }) catch return false;
         store.addPlacement(global.io(), alloc, t.screens.active, id, 1, .{
             .location = .virtual, .columns = columns, .rows = rows,
