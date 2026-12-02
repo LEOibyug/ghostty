@@ -54,6 +54,7 @@ pub const State = struct {
     pub const Hit = extern struct {
         image_id: u32,
         image_generation: u64,
+        is_formula: bool = false,
     };
 
     const HitPlacement = struct {
@@ -93,7 +94,8 @@ pub const State = struct {
             i -= 1;
             const hit = self.submitted_hits.items[i];
             if (hit.placement.containsPoint(view, x, y)) return .{
-                .image_id = hit.placement.image_id.kitty,
+                .image_id = switch (hit.placement.image_id) { .kitty, .formula => |id| id, .overlay => unreachable },
+                .is_formula = hit.placement.image_id == .formula,
                 .image_generation = hit.generation,
             };
         }
@@ -226,6 +228,7 @@ pub const State = struct {
                         @as(f32, @floatFromInt(p.width)),
                         @as(f32, @floatFromInt(p.height)),
                     },
+                    .tint = p.tint,
                 }},
             ) catch |err| {
                 log.warn("error creating image vertex buffer err={}", .{err});
@@ -242,7 +245,7 @@ pub const State = struct {
                     .vertex_count = 4,
                 },
             });
-            if (self.tracking_hits and p.image_id == .kitty) {
+            if (self.tracking_hits and p.image_id != .overlay) {
                 self.encoding_hits.appendAssumeCapacity(.{
                     .placement = p,
                     .generation = image.generation,
@@ -311,7 +314,7 @@ pub const State = struct {
         t: *const terminal.Terminal,
     ) bool {
         // If the terminal kitty image state is dirty, we must update.
-        if (t.screens.active.kitty_images.dirty) return true;
+        if (t.screens.active.kitty_images.dirty or t.formula_images.images.count() != 0) return true;
 
         // If we have any virtual references, we must also rebuild our
         // kitty state on every frame because any cell change can move
@@ -330,6 +333,7 @@ pub const State = struct {
         alloc: Allocator,
         t: *const terminal.Terminal,
         cell_size: CellSize,
+        frame: FormulaFrame,
     ) void {
         const storage = &t.screens.active.kitty_images;
         defer storage.dirty = false;
@@ -337,7 +341,7 @@ pub const State = struct {
         // We always clear our previous placements no matter what because
         // we rebuild them from scratch.
         self.kitty_placements.clearRetainingCapacity();
-        self.kitty_virtual = false;
+        self.kitty_virtual = t.formula_images.images.count() != 0;
 
         // Go through our known images and if there are any that are no longer
         // in use then mark them to be freed.
@@ -353,6 +357,7 @@ pub const State = struct {
                         kv.value_ptr.image.markForUnload();
                     },
 
+                    .formula => kv.value_ptr.image.markForUnload(),
                     .overlay => {},
                 }
             }
@@ -412,13 +417,17 @@ pub const State = struct {
 
         // If we have virtual placements then we need to scan for placeholders.
         if (self.kitty_virtual) {
-            var v_it = terminal.kitty.graphics.unicode.placementIterator(top, bot);
+            const first = top.up(frame.above) orelse top;
+            const last = bot.down(frame.below) orelse bot;
+            var v_it = terminal.kitty.graphics.unicode.placementIterator(first, last);
             while (v_it.next()) |virtual_p| {
                 self.prepKittyVirtualPlacement(
                     alloc,
                     t,
                     &virtual_p,
                     cell_size,
+                    frame,
+                    top_y,
                 ) catch |err| {
                     // For errors we log and continue. We try to place
                     // other placements even if one fails.
@@ -495,7 +504,7 @@ pub const State = struct {
         // We need to prep this image for upload if it isn't in the
         // cache OR it is in the cache but the transmit time doesn't
         // match meaning this image is different.
-        try self.prepKittyImage(alloc, image);
+        try self.prepKittyImage(alloc, .{ .kitty = image.id }, image);
 
         // Calculate the dimensions of our image, taking in to
         // account the rows / columns specified by the placement.
@@ -541,8 +550,10 @@ pub const State = struct {
         t: *const terminal.Terminal,
         p: *const terminal.kitty.graphics.unicode.Placement,
         cell_size: CellSize,
+        frame: FormulaFrame,
+        top_y: u32,
     ) PrepImageError!void {
-        const storage = &t.screens.active.kitty_images;
+        const storage = if (p.formula) &t.formula_images else &t.screens.active.kitty_images;
         const image = storage.imageById(p.image_id) orelse {
             log.warn(
                 "missing image for virtual placement, ignoring image_id={}",
@@ -564,23 +575,30 @@ pub const State = struct {
         // If our placement is zero sized then we don't do anything.
         if (rp.dest_width == 0 or rp.dest_height == 0) return;
 
-        const viewport: terminal.point.Point = t.screens.active.pages.pointFromPin(
-            .viewport,
-            rp.top_left,
-        ) orelse {
-            // This is unreachable with virtual placements because we should
-            // only ever be looking at virtual placements that are in our
-            // viewport in the renderer and virtual placements only ever take
-            // up one row.
-            unreachable;
-        };
+        const pages = &t.screens.active.pages;
+        const y: i32 = if (pages.pointFromPin(.viewport, rp.top_left)) |point| @intCast(point.viewport.y) else
+            @as(i32, @intCast(pages.pointFromPin(.screen, rp.top_left).?.screen.y)) - @as(i32, @intCast(top_y));
+        const id: Id = if (p.formula) .{ .formula = image.id } else .{ .kitty = image.id };
+        const tint: [4]u8 = if (p.formula) tint: {
+            const cell = p.pin.rowAndCell().cell;
+            const style = p.pin.style(cell);
+            if (style.flags.invisible) return;
+            const palette = &t.colors.palette.current;
+            const color = if (style.flags.inverse) style.bg(cell, palette) orelse frame.bg else
+                style.fg(.{ .default = frame.fg, .palette = palette, .bold = frame.bold });
+            break :tint .{ color.r, color.g, color.b, if (style.flags.faint) frame.faint else 255 };
+        } else .{ 255, 255, 255, 255 };
+        // Active placements cancel the pending prune. Offscreen textures are
+        // dropped at upload; their immutable mask remains in the terminal.
+        if (p.formula) if (self.images.getPtr(id)) |entry| entry.image.cancelUnload();
 
         // Prepare the image for the GPU and store the placement.
-        try self.prepKittyImage(alloc, &image);
+        try self.prepKittyImage(alloc, id, &image);
         try self.kitty_placements.append(alloc, .{
-            .image_id = .{ .kitty = image.id },
+            .image_id = id,
+            .tint = tint,
             .x = @intCast(rp.top_left.x),
-            .y = @intCast(viewport.viewport.y),
+            .y = y,
             .z = -1,
             .width = rp.dest_width,
             .height = rp.dest_height,
@@ -667,11 +685,12 @@ pub const State = struct {
     fn prepKittyImage(
         self: *State,
         alloc: Allocator,
+        id: Id,
         image: *const terminal.kitty.graphics.Image,
     ) PrepImageError!void {
         try self.prepImage(
             alloc,
-            .{ .kitty = image.id },
+            id,
             image.generation,
             .{
                 .width = image.width,
@@ -693,11 +712,21 @@ pub const State = struct {
     }
 };
 
+pub const FormulaFrame = struct {
+    fg: terminal.color.RGB = .{ .r = 255, .g = 255, .b = 255 },
+    bg: terminal.color.RGB = .{ .r = 0, .g = 0, .b = 0 },
+    bold: ?terminal.Style.BoldColor = null,
+    faint: u8 = 128,
+    above: usize = 0,
+    below: usize = 0,
+};
+
 /// Represents a single image placement on the grid.
 /// A placement is a request to render an instance of an image.
 pub const Placement = struct {
     /// The image being rendered. This MUST be in the image map.
     image_id: Id,
+    tint: [4]u8 = .{ 255, 255, 255, 255 },
 
     /// The grid x/y where this placement is located.
     x: i32,
@@ -739,6 +768,7 @@ pub const Id = union(enum) {
     /// Image sent to the terminal state via the kitty graphics protocol.
     /// The value is the ID assigned by the terminal.
     kitty: u32,
+    formula: u32,
 
     /// Debug overlay. This is always composited down to a single
     /// image for now. In the future we can support layers here if we want.
@@ -748,12 +778,7 @@ pub const Id = union(enum) {
     pub fn zLessThan(lhs: Id, rhs: Id) bool {
         // If our tags aren't the same, we sort by tag.
         if (std.meta.activeTag(lhs) != std.meta.activeTag(rhs)) {
-            return switch (lhs) {
-                // Kitty images always sort before (lower z) non-kitty images.
-                .kitty => true,
-
-                .overlay => false,
-            };
+            return @intFromEnum(std.meta.activeTag(lhs)) < @intFromEnum(std.meta.activeTag(rhs));
         }
 
         switch (lhs) {
@@ -762,6 +787,7 @@ pub const Id = union(enum) {
                 return lhs_id < rhs_id;
             },
 
+            .formula => |id| return id < rhs.formula,
             // No sensical ordering
             .overlay => return false,
         }
@@ -880,6 +906,15 @@ pub const Image = union(enum) {
             .ready => |t| .{ .unload_ready = t },
             .pending => |p| .{ .unload_pending = p },
             .replace => |r| .{ .unload_replace = r },
+        };
+    }
+
+    fn cancelUnload(self: *Image) void {
+        self.* = switch (self.*) {
+            .unload_ready => |t| .{ .ready = t },
+            .unload_pending => |p| .{ .pending = p },
+            .unload_replace => |r| .{ .replace = r },
+            else => return,
         };
     }
 
@@ -1074,7 +1109,7 @@ test "kitty hit geometry uses cropped pixels, offsets and fractional scroll" {
     });
     var state: State = .empty;
     defer state.deinit(alloc);
-    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 });
+    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 }, .{});
     try testing.expectEqual(1, state.kitty_placements.items.len);
     const p = state.kitty_placements.items[0];
     const view: State.HitView = .{
@@ -1117,7 +1152,7 @@ test "kitty hit geometry excludes unicode virtual letterboxing" {
     try t.printString("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}");
     var state: State = .empty;
     defer state.deinit(alloc);
-    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 });
+    state.kittyUpdate(alloc, &t, .{ .width = 10, .height = 20 }, .{});
     try testing.expectEqual(1, state.kitty_placements.items.len);
     const p = state.kitty_placements.items[0];
     const view: State.HitView = .{ .cell = .{ 10, 20 } };
@@ -1162,4 +1197,38 @@ test "submitted kitty hits preserve draw order and clip partial viewport" {
     try testing.expectEqual(State.Hit{ .image_id = 2, .image_generation = 8 }, state.imageAtPoint(0, 0).?);
     state.commitHitFrame(state.submitted_view);
     try testing.expect(state.imageAtPoint(0, 0) == null);
+}
+
+test "formula survives PTY image deletes and leaving the viewport" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(alloc);
+    t.modes.set(.grapheme_cluster, true);
+    const id = 0x5a000001;
+    const store = &t.formula_images;
+    try store.addImage(io, alloc, t.screens.active, .{ .id = id, .width = 1, .height = 2, .format = .rgba, .data = try alloc.dupe(u8, &([_]u8{255} ** 8)) });
+    try store.addPlacement(io, alloc, t.screens.active, id, 1, .{ .location = .virtual, .columns = 1, .rows = 1 });
+    try t.printString("\u{10eeee}\u{305}\u{305}\u{73a}\u{e0105}\u{e010a}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0101}");
+    var state: State = .empty;
+    defer state.deinit(alloc);
+    const cells: CellSize = .{ .width = 10, .height = 20 };
+    state.kittyUpdate(alloc, &t, cells, .{ .fg = .{ .r = 42, .g = 73, .b = 160 } });
+    try testing.expectEqual(@as(usize, 1), state.kitty_placements.items.len);
+    try testing.expectEqual(Id{ .formula = id }, state.kitty_placements.items[0].image_id);
+    try testing.expectEqual([4]u8{ 42, 73, 160, 255 }, state.kitty_placements.items[0].tint);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b_Ga=d,d=A\x1b\\\r\n1\r\n2\r\n3");
+    state.kittyUpdate(alloc, &t, cells, .{});
+    try testing.expectEqual(@as(usize, 0), state.kitty_placements.items.len);
+    const key: Id = .{ .formula = id };
+    try testing.expect(state.images.get(key).?.image.isUnloading());
+    // Model a completed offscreen texture unload without a graphics device.
+    state.images.fetchRemove(key).?.value.image.deinit(alloc);
+    t.scrollViewport(.top);
+    state.kittyUpdate(alloc, &t, cells, .{});
+    try testing.expectEqual(@as(usize, 1), state.kitty_placements.items.len);
+    try testing.expect(state.images.get(key).?.image.isPending());
 }

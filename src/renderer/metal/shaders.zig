@@ -1427,6 +1427,7 @@ pub const Image = extern struct {
     cell_offset: [2]f32,
     source_rect: [4]f32,
     dest_size: [2]f32,
+    tint: [4]u8,
 };
 
 /// Single parameter for the bg image shader.

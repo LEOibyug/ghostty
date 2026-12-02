@@ -1695,6 +1695,7 @@ GHOSTTY_API void ghostty_surface_set_pty_tee_cb(ghostty_surface_t,
 typedef struct {
   uint32_t image_id;
   uint64_t image_generation;
+  bool is_formula;
 } ghostty_surface_image_hit_s;
 
 // Full-resolution, tightly packed RGB/RGBA pixels owned by the caller.
@@ -1705,6 +1706,11 @@ typedef struct {
   uint8_t* data;
   uintptr_t len;
 } ghostty_surface_image_s;
+
+// Registers a tightly packed, top-down 8-bit alpha mask, independent of PTY images.
+// IDs are immutable for a terminal lifetime. False means display the source text.
+GHOSTTY_API bool ghostty_surface_set_formula_mask(ghostty_surface_t, uint32_t id,
+    uint32_t columns, uint32_t rows, const uint8_t* alpha, uint32_t width, uint32_t height);
 
 // Logical, top-left coordinates, identical to ghostty_surface_mouse_pos.
 // Does not allocate pixels or modify terminal/mouse state. False leaves out unchanged.

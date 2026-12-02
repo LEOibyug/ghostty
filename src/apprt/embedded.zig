@@ -5100,6 +5100,47 @@ pub const CAPI = struct {
         );
     }
 
+    export fn ghostty_surface_set_formula_mask(
+        surface: *Surface,
+        id: u32,
+        columns: u32,
+        rows: u32,
+        alpha: [*]const u8,
+        width: u32,
+        height: u32,
+    ) bool {
+        if (id < 0x5a000001 or id > 0x5a008000 or columns == 0 or columns > 256 or rows == 0 or rows > 256 or
+            width == 0 or height == 0 or width > 8192 or height > 4096 or width * height > 8 * 1024 * 1024) return false;
+        const alloc = global.alloc();
+        const state = &surface.core_surface.renderer_state;
+        const pixels: usize = width * height;
+        const data = alloc.alloc(u8, pixels * 2) catch return false;
+        for (alpha[0..pixels], 0..) |a, i| {
+            data[2 * i] = 255;
+            data[2 * i + 1] = a;
+        }
+        state.lockDemand(global.io());
+        defer state.unlockDemand(global.io());
+        const t = state.terminal;
+        const store = &t.formula_images;
+        if (store.images.contains(id) or store.total_bytes + data.len > store.total_limit) {
+            alloc.free(data);
+            return false;
+        }
+        // Reserve both slots first: a failed registration must never strand an ID.
+        store.placements.ensureUnusedCapacity(alloc, 1) catch {
+            alloc.free(data);
+            return false;
+        };
+        store.addImage(global.io(), alloc, t.screens.active, .{
+            .id = id, .width = width, .height = height, .format = .gray_alpha, .data = data,
+        }) catch return false;
+        store.addPlacement(global.io(), alloc, t.screens.active, id, 1, .{
+            .location = .virtual, .columns = columns, .rows = rows,
+        }) catch unreachable;
+        return true;
+    }
+
     export fn ghostty_surface_image_at_point(
         surface: *Surface,
         x: f64,

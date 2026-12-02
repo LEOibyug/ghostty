@@ -6,11 +6,15 @@ layout(location = 0) in vec2 grid_pos;
 layout(location = 1) in vec2 cell_offset;
 layout(location = 2) in vec4 source_rect;
 layout(location = 3) in vec2 dest_size;
+layout(location = 4) in uvec4 tint;
 
 out vec2 tex_coord;
+out vec4 tint_color;
 
 void main() {
     int vid = gl_VertexID;
+    tint_color = vec4(tint) / 255.0;
+    if ((bools & USE_LINEAR_BLENDING) != 0) tint_color = linearize(tint_color);
 
     // We use a triangle strip with 4 vertices to render quads,
     // so we determine which corner of the cell this vertex is in

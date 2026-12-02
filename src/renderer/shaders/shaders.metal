@@ -796,11 +796,13 @@ struct ImageVertexIn {
 
   // The final width/height of the image in pixels.
   float2 dest_size [[attribute(3)]];
+  uchar4 tint [[attribute(4)]];
 };
 
 struct ImageVertexOut {
   float4 position [[position]];
   float2 tex_coord;
+  float4 tint;
 };
 
 vertex ImageVertexOut image_vertex(
@@ -848,6 +850,8 @@ vertex ImageVertexOut image_vertex(
   out.position =
       uniforms.projection_matrix * float4(image_pos.x, image_pos.y, 0.0f, 1.0f);
   out.tex_coord = tex_coord;
+  out.tint = float4(in.tint) / 255.0f;
+  if (uniforms.use_linear_blending) out.tint = linearize(out.tint);
   return out;
 }
 
@@ -868,6 +872,7 @@ fragment float4 image_fragment(
     rgba = unlinearize(rgba);
   }
 
+  rgba *= in.tint;
   rgba.rgb *= rgba.a;
 
   return rgba;

@@ -112,6 +112,7 @@ pub const Placement = struct {
     /// underline color (optionally).
     image_id: u32,
     placement_id: u32,
+    formula: bool = false,
 
     /// Starting row/col index for the image itself. This is the "fragment"
     /// of the image we want to show in this placement. This is 0-indexed.
@@ -416,6 +417,7 @@ const IncompletePlacement = struct {
     /// Higher 8 bits of the image ID specified using the 3rd diacritic.
     /// This is optional.
     image_id_high: ?u8 = null,
+    formula: bool = false,
 
     /// Placement ID is optionally specified in the underline color.
     placement_id: ?u24 = null,
@@ -485,7 +487,19 @@ const IncompletePlacement = struct {
                         };
                     }
 
-                    // Any additional diacritics are ignored.
+                    // Host formulas carry their ID in eight variation selectors so
+                    // the foreground is free for the terminal's normal text style.
+                    if (result.image_id_high == 0x5a and cps.len == 11 and result.row != null and result.col != null) formula: {
+                        var id: u32 = 0;
+                        for (cps[3..]) |cp| {
+                            if (cp < 0xe0100 or cp > 0xe010f) break :formula;
+                            id = (id << 4) | @as(u32, cp - 0xe0100);
+                        }
+                        if (id < 0x5a000001 or id > 0x5a008000) break :formula;
+                        result.image_id_low = @truncate(id);
+                        result.placement_id = 1;
+                        result.formula = true;
+                    }
                 }
             }
         }
@@ -505,7 +519,7 @@ const IncompletePlacement = struct {
 
     fn canAppend(self: *const IncompletePlacement, other: *const IncompletePlacement) bool {
         // Converted from Kitty's logic, don't @ me.
-        return self.image_id_low == other.image_id_low and
+        return self.formula == other.formula and self.image_id_low == other.image_id_low and
             self.placement_id == other.placement_id and
             (other.row == null or other.row == self.row) and
             (other.col == null or other.col == self.col.? + self.width) and
@@ -526,6 +540,7 @@ const IncompletePlacement = struct {
                 break :image_id low | (high << 24);
             },
 
+            .formula = self.formula,
             .placement_id = self.placement_id orelse 0,
             .col = self.col orelse 0,
             .row = self.row orelse 0,

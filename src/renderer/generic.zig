@@ -1537,6 +1537,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                             .width = self.grid_metrics.cell_width,
                             .height = self.grid_metrics.cell_height,
                         },
+                        .{
+                            .fg = self.terminal_state.colors.foreground,
+                            .bg = self.terminal_state.colors.background,
+                            .bold = self.config.bold_color,
+                            .faint = self.config.faint_opacity,
+                            .above = self.terminal_state.top_overscan_rows,
+                            .below = self.terminal_state.overscan_rows,
+                        },
                     );
                 }
 

@@ -3,6 +3,7 @@
 layout(binding = 0) uniform sampler2D image;
 
 in vec2 tex_coord;
+in vec4 tint_color;
 
 layout(location = 0) out vec4 out_FragColor;
 
@@ -15,6 +16,7 @@ void main() {
         rgba = unlinearize(rgba);
     }
 
+    rgba *= tint_color;
     rgba.rgb *= vec3(rgba.a);
 
     out_FragColor = rgba;

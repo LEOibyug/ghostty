@@ -47,6 +47,13 @@ const TABSTOP_INTERVAL = 8;
 /// The set of screens behind this terminal (e.g. primary vs alternate).
 screens: ScreenSet,
 
+/// Immutable host formula masks. PTY Kitty deletes, alternate-screen switches and
+/// scrollback don't own these. Refuse new registrations at the cap rather than
+/// evicting an image that retained terminal text still references.
+formula_images: if (build_options.kitty_graphics) kitty.graphics.ImageStorage else void = if (build_options.kitty_graphics)
+    .{ .total_limit = 64 * 1024 * 1024, .image_count_limit = 32768, .placement_count_limit = 32768 }
+else {},
+
 /// Whether we're currently writing to the status line (DECSASD and DECSSDT).
 /// We don't support a status line currently so we just black hole this
 /// data so that it doesn't mess up our main display.
@@ -349,6 +356,7 @@ pub fn init(
 
 pub fn deinit(self: *Terminal, alloc: Allocator) void {
     self.tabstops.deinit(alloc);
+    if (comptime build_options.kitty_graphics) self.formula_images.deinit(alloc, self.screens.active);
     self.screens.deinit(alloc);
     self.pwd.deinit(alloc);
     self.title.deinit(alloc);
