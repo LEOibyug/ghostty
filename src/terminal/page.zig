@@ -1544,6 +1544,20 @@ pub const Page = struct {
     /// Append a codepoint to the given cell as a grapheme.
     pub fn appendGrapheme(self: *Page, row: *Row, cell: *Cell, cp: u21) Allocator.Error!void {
         defer self.assertIntegrity();
+        // Store only the canonical Kitty spelling. Reflow, shaping, selection
+        // and frame geometry then all consume the existing native image cell.
+        // A plain braille blank or an incomplete/foreign grapheme stays text.
+        defer if (comptime build_options.kitty_graphics) {
+            const gfx = kitty.graphics.unicode;
+            if (cp >= 0xe0100 and cp <= 0xe010f and cell.codepoint() == gfx.formula_text_cell) {
+                if (self.lookupGrapheme(cell)) |marks| {
+                    if (gfx.isFormulaCell(marks)) {
+                        cell.content.codepoint.data = gfx.placeholder;
+                        row.kitty_virtual_placeholder = true;
+                    }
+                }
+            }
+        };
 
         if (build_options.slow_runtime_safety) assert(cell.codepoint() != 0);
 

@@ -1210,7 +1210,7 @@ test "formula survives PTY image deletes and leaving the viewport" {
     const store = &t.formula_images;
     try store.addImage(io, alloc, t.screens.active, .{ .id = id, .width = 1, .height = 2, .format = .rgba, .data = try alloc.dupe(u8, &([_]u8{255} ** 8)) });
     try store.addPlacement(io, alloc, t.screens.active, id, 1, .{ .location = .virtual, .columns = 1, .rows = 1 });
-    try t.printString("\u{10eeee}\u{305}\u{305}\u{73a}\u{e0105}\u{e010a}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0101}");
+    try t.printString("\u{2800}\u{305}\u{305}\u{73a}\u{e0105}\u{e010a}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0100}\u{e0101}");
     var state: State = .empty;
     defer state.deinit(alloc);
     const cells: CellSize = .{ .width = 10, .height = 20 };

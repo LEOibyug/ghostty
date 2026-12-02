@@ -15,6 +15,25 @@ const log = std.log.scoped(.kitty_gfx);
 /// Codepoint for the unicode placeholder character.
 pub const placeholder: u21 = 0x10EEEE;
 
+/// OMP lays out this single-width text cell before Ghostty promotes it to a
+/// Kitty placement. A literal Kitty placeholder would bypass OMP's wrapping.
+pub const formula_text_cell: u21 = 0x2800;
+
+pub fn formulaId(cps: []const u21) ?u32 {
+    if (cps.len != 11 or cps[2] != diacritics[0x5a]) return null;
+    var id: u32 = 0;
+    for (cps[3..]) |cp| {
+        if (cp < 0xe0100 or cp > 0xe010f) return null;
+        id = (id << 4) | @as(u32, cp - 0xe0100);
+    }
+    return if (id >= 0x5a000001 and id <= 0x5a008000) id else null;
+}
+
+pub fn isFormulaCell(cps: []const u21) bool {
+    return formulaId(cps) != null and (getIndex(cps[0]) orelse return false) < 256 and
+        (getIndex(cps[1]) orelse return false) < 256;
+}
+
 /// Returns an iterator that iterates over all of the virtual placements
 /// in the given pin. If `limit` is provided, the iterator will stop
 /// when it reaches that pin (inclusive). If `limit` is not provided,
@@ -489,17 +508,11 @@ const IncompletePlacement = struct {
 
                     // Host formulas carry their ID in eight variation selectors so
                     // the foreground is free for the terminal's normal text style.
-                    if (result.image_id_high == 0x5a and cps.len == 11 and result.row != null and result.col != null) formula: {
-                        var id: u32 = 0;
-                        for (cps[3..]) |cp| {
-                            if (cp < 0xe0100 or cp > 0xe010f) break :formula;
-                            id = (id << 4) | @as(u32, cp - 0xe0100);
-                        }
-                        if (id < 0x5a000001 or id > 0x5a008000) break :formula;
+                    if (result.row != null and result.col != null) if (formulaId(cps)) |id| {
                         result.image_id_low = @truncate(id);
                         result.placement_id = 1;
                         result.formula = true;
-                    }
+                    };
                 }
             }
         }
